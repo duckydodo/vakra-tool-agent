@@ -1,0 +1,67 @@
+name: benchmark
+
+# Alternative to `make start` / `python benchmark_setup.py --start-containers`.
+# Requires the image to be built or pulled first:
+#   make build          (build locally)
+#   make pull           (pull from Docker Hub)
+#
+# Usage:
+#   docker compose up -d                                        # start all capability containers
+#   docker compose down                                         # stop and remove containers
+#   docker compose logs -f                                      # tail all logs
+#   docker compose up -d capability_4_multiturn                 # start a single capability
+#
+# The benchmark runner and MCP clients connect via docker exec (stdio),
+# not via exposed ports. No port mapping is needed here.
+
+x-base: &base
+  image: benchmark_environ
+  environment:
+    MCP_VERIFY_CHECKSUMS: "1"
+  volumes:
+    - ./data/databases:/app/db:ro
+    - ./environment/configs:/app/environment/configs:ro
+
+services:
+  capability_1_bi_apis:
+    <<: *base
+    container_name: capability_1_bi_apis
+
+  capability_2_dashboard_apis:
+    <<: *base
+    container_name: capability_2_dashboard_apis
+
+  capability_3_multihop_reasoning:
+    <<: *base
+    container_name: capability_3_multihop_reasoning
+
+  capability_4_multiturn:
+    <<: *base
+    container_name: capability_4_multiturn
+    mem_limit: 8g
+    volumes:
+      - ./data/databases:/app/db:ro
+      - ./environment/configs:/app/environment/configs:ro
+      - ./data/indexed_documents:/app/retrievers/chroma_data
+      - ./data/queries:/app/retrievers/queries:ro
+
+  # ---------------------------------------------------------------------------
+  # Phoenix / Arize — optional observability UI for LLM traces
+  # Start with:  docker compose --profile phoenix up -d
+  # UI:          http://localhost:6006
+  # OTLP HTTP:   http://localhost:6006/v1/traces  (used by benchmark_runner.py)
+  # ---------------------------------------------------------------------------
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    profiles: [phoenix]
+    container_name: m3_phoenix
+    ports:
+      - "6006:6006"
+    environment:
+      PHOENIX_WORKING_DIR: /phoenix
+    volumes:
+      - phoenix_data:/phoenix
+    restart: unless-stopped
+
+volumes:
+  phoenix_data:

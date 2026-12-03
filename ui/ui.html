@@ -1,0 +1,1616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VAKRA — Multi-Hop, Multi-Source, Multi-Tool Agent Benchmark</title>
+  <meta name="description" content="VAKRA is a public benchmark for evaluating enterprise AI agents across multi-hop, multi-source, and multi-tool reasoning in executable environments." />
+  <script>
+    window.MathJax = {
+      tex: {
+        inlineMath: [['\\(', '\\)']],
+        displayMath: [['\\[', '\\]']]
+      },
+      svg: {
+        fontCache: 'global'
+      }
+    };
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f7f9fc;
+      --bg-2: #eef4fb;
+      --panel: rgba(255,255,255,0.92);
+      --panel-strong: #ffffff;
+      --text: #13233a;
+      --muted: #5c6f8c;
+      --muted-2: #7a8ca7;
+      --line: #d9e3f0;
+      --line-strong: #c8d6e8;
+      --blue: #1e5fbf;
+      --blue-2: #3178de;
+      --teal: #0ea5a4;
+      --orange: #f59e0b;
+      --shadow: 0 10px 30px rgba(15, 35, 65, 0.08);
+      --radius: 18px;
+      --maxw: 1360px;
+      --sidebar-w: 250px;
+      --topbar-h: 70px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: "Inter", sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 15% 0%, rgba(49,120,222,0.12), transparent 22%),
+        radial-gradient(circle at 85% 10%, rgba(14,165,164,0.08), transparent 18%),
+        linear-gradient(180deg, #f8fbff 0%, #f3f7fc 100%);
+      line-height: 1.5;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    .inline-link {
+      color: var(--blue);
+    }
+
+    .inline-link:hover {
+      color: var(--blue-2);
+    }
+
+    code, .mono { font-family: "JetBrains Mono", monospace; }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      height: var(--topbar-h);
+      backdrop-filter: blur(12px);
+      background: rgba(255,255,255,0.82);
+      border-bottom: 1px solid rgba(200,214,232,0.9);
+    }
+
+    .topbar-inner {
+      width: min(var(--maxw), calc(100% - 32px));
+      height: 100%;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+    }
+
+    .brand-mark {
+      width: 58px;
+      height: 42px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .brand-mark img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .brand-copy {
+      min-width: 0;
+      text-align: left;
+    }
+
+    .brand-copy div {
+      line-height: 1;
+    }
+
+    .brand-copy small {
+      display: block;
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      max-width: 270px;
+      line-height: 1.2;
+      white-space: normal;
+      text-wrap: balance;
+    }
+
+    .top-links {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .top-links a {
+      color: var(--muted);
+      font-size: 14px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      transition: 0.18s ease;
+    }
+
+    .top-links a:hover,
+    .top-links a.active {
+      color: var(--text);
+      background: #eef4fb;
+    }
+
+    .top-dropdown {
+      position: relative;
+    }
+
+    .top-dropdown summary {
+      list-style: none;
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 14px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      transition: 0.18s ease;
+      font-weight: 500;
+    }
+
+    .top-dropdown summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .top-dropdown summary:hover,
+    .top-dropdown[open] summary {
+      color: var(--text);
+      background: #eef4fb;
+    }
+
+    .top-dropdown-menu {
+      position: absolute;
+      top: calc(100% + 8px);
+      right: 0;
+      min-width: 220px;
+      padding: 8px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: rgba(255,255,255,0.98);
+      box-shadow: 0 18px 32px rgba(15,35,65,0.12);
+      display: grid;
+      gap: 4px;
+      z-index: 30;
+    }
+
+    .top-dropdown-menu a {
+      display: block;
+      color: var(--muted);
+      font-size: 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+    }
+
+    .top-dropdown-menu a:hover {
+      color: var(--text);
+      background: #eef4fb;
+    }
+
+    .top-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      color: white;
+      background: linear-gradient(135deg, var(--blue), var(--blue-2));
+      font-weight: 700;
+      box-shadow: 0 8px 18px rgba(49,120,222,0.18);
+    }
+
+    .page {
+      width: min(var(--maxw), calc(100% - 32px));
+      margin: 24px auto 64px;
+      display: grid;
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+      gap: 28px;
+      align-items: start;
+    }
+
+    .sidebar-stack {
+      position: sticky;
+      top: calc(var(--topbar-h) + 18px);
+      align-self: start;
+      display: grid;
+      gap: 16px;
+    }
+
+    .sidebar {
+      background: rgba(255,255,255,0.72);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      padding: 18px 16px;
+      backdrop-filter: blur(10px);
+    }
+
+    .sidebar-news-card {
+      max-height: calc(100vh - var(--topbar-h) - 220px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+
+    .sidebar-title {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      font-weight: 800;
+      color: var(--muted-2);
+      margin-bottom: 10px;
+    }
+
+    .toc {
+      display: grid;
+      gap: 4px;
+    }
+
+    .toc a {
+      display: block;
+      padding: 10px 12px;
+      border-radius: 10px;
+      color: var(--muted);
+      font-size: 14px;
+      font-weight: 600;
+      border-left: 2px solid transparent;
+    }
+
+    .toc a:hover,
+    .toc a.active {
+      background: #eef4fb;
+      color: var(--text);
+      border-left-color: var(--blue);
+    }
+
+    .sidebar-note {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .sidebar-news {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: 0;
+    }
+
+    .sidebar-news-title {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      font-weight: 800;
+      color: var(--muted-2);
+      margin-bottom: 10px;
+    }
+
+    .sidebar-news-item {
+      background: linear-gradient(180deg, #eef4fb 0%, #f6f9fd 100%);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 14px 14px 12px;
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--text);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.55);
+    }
+
+    .sidebar-news-item + .sidebar-news-item {
+      margin-top: 12px;
+    }
+
+    .sidebar-news-date {
+      display: inline-block;
+      padding: 2px 8px;
+      margin-right: 6px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #b72f5e, #cf4f66);
+      color: white;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+
+    .sidebar-news-item a {
+      color: var(--blue);
+      font-weight: 700;
+      display: inline;
+      padding: 0;
+    }
+
+    .sidebar-news-item a:hover {
+      color: var(--blue);
+      text-decoration: underline;
+    }
+
+    .content {
+      min-width: 0;
+    }
+
+    .rank {
+      font-weight: 800;
+      text-align: left;
+    }
+
+    .hero-title {
+      font-size: clamp(28px, 4vw, 42px);
+      margin: 10px 0 16px;
+
+      background: linear-gradient(90deg, #ffd166, #ffb703);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+      /* Description */
+      .hero-desc {
+        text-align: center;
+        max-width: 700px;
+        margin: 0 auto 20px;
+        color: var(--muted);
+        font-size: 16px;
+      }
+
+      /* Center buttons */
+      .hero-actions {
+        display: flex;
+        justify-content: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }    
+
+    .hero {
+      background: linear-gradient(135deg, #0b2f63 0%, #1351a6 55%, #1f74d8 100%);
+      text-align: center;
+      color: white;
+      border-radius: 28px;
+      padding: 20px 26px;
+      box-shadow: 0 18px 40px rgba(11,47,99,0.18);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .hero::after {
+      content: "";
+      position: absolute;
+      width: 420px;
+      height: 420px;
+      border-radius: 50%;
+      right: -110px;
+      top: -140px;
+      background: radial-gradient(circle, rgba(255,255,255,0.14), transparent 62%);
+      pointer-events: none;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.18);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      margin-bottom: 16px;
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(38px, 5vw, 64px);
+      line-height: 0.98;
+      letter-spacing: -0.05em;
+    }
+
+    .hero h1 .accent { color: #ffb347; }
+    .hero p {
+      max-width: 850px;
+      font-size: 17px;
+      line-height: 1.5;
+      margin: -10px 0 14px;
+      color: rgba(255,255,255,0.88);
+    }
+
+    .hero-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: -22px; }
+
+    .hero-inner {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .hero-logo {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: -14px;
+    }
+
+    .hero-logo-mark {
+      width: 138px;
+      height: 138px;
+      display: block;
+      filter: drop-shadow(0 18px 34px rgba(8, 24, 54, 0.28));
+    }
+
+    .hero-logo-copy {
+      text-align: center;
+    }
+
+    .hero-logo-image {
+      display: block;
+      width: min(920px, 94vw);
+      height: auto;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      font-weight: 700;
+      transition: 0.2s ease;
+    }
+
+    .btn.primary { background: white; color: var(--blue); }
+    .btn.secondary { background: rgba(255,255,255,0.1); color: white; border: 1px solid rgba(255,255,255,0.16); }
+    .btn:hover { transform: translateY(-1px); }
+
+    .section {
+      margin-top: 22px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      box-shadow: var(--shadow);
+      padding: 28px;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 32px;
+      letter-spacing: -0.04em;
+    }
+
+    .section-desc {
+      margin: 8px 0 0;
+      color: var(--muted);
+      max-width: 900px;
+    }
+
+    .kicker {
+      color: var(--blue);
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.12em;
+      margin-bottom: 8px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 16px; }
+
+    .card {
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 20px;
+      box-shadow: 0 6px 18px rgba(15,35,65,0.04);
+    }
+
+    .card h3 {
+      margin: 0 0 10px;
+      font-size: 20px;
+      letter-spacing: -0.03em;
+    }
+
+    .card p, .card li {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .pill-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    .pill {
+      padding: 9px 12px;
+      border-radius: 999px;
+      background: #eef4fb;
+      border: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .icon-badge {
+      width: 42px;
+      height: 42px;
+      display: grid;
+      place-items: center;
+      border-radius: 12px;
+      margin-bottom: 14px;
+      background: #eef4fb;
+      color: var(--blue);
+      font-weight: 800;
+    }
+
+    .stats { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; }
+    .stat {
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 18px;
+    }
+    .stat .value { font-size: 30px; font-weight: 800; letter-spacing: -0.04em; }
+    .stat .label { color: var(--muted); font-size: 13px; margin-top: 4px; }
+
+    .bench-layout {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 16px;
+    }
+
+    .trace-box {
+      background: #0e2344;
+      color: #dfeaff;
+      border-radius: 18px;
+      padding: 16px;
+      font-size: 12px;
+      font-family: "JetBrains Mono", monospace;
+      overflow: auto;
+    }
+
+    .trace-box div { margin-bottom: 8px; white-space: nowrap; }
+    .trace-box span { color: #7fd2ff; }
+
+    .compare {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    .compare .card { min-height: 100%; }
+    .compare h3 { margin-bottom: 14px; }
+    .compare ul { margin: 0; padding-left: 18px; }
+    .compare li { margin-bottom: 10px; }
+
+    .eval-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    .eval-grid .card {
+      min-height: 100%;
+    }
+
+    .eval-list {
+      margin: 0;
+      padding-left: 18px;
+    }
+
+    .eval-list li {
+      margin-bottom: 10px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .eval-code {
+      margin-top: 14px;
+      background: #0e2344;
+      color: #dfeaff;
+      border-radius: 16px;
+      padding: 16px;
+      font-size: 12px;
+      line-height: 1.6;
+      font-family: "JetBrains Mono", monospace;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+
+    .eval-code strong {
+      color: #ffffff;
+    }
+
+    .equation-figure {
+      margin: 14px 0 0;
+      padding: 14px;
+      border-radius: 16px;
+      background: #f6f9ff;
+      border: 1px solid var(--line);
+      overflow: auto;
+    }
+
+    .equation-figure .math-display {
+      min-width: 620px;
+      color: var(--text);
+      font-size: 14px;
+    }
+
+    .equation-figure mjx-container[jax="SVG"] {
+      margin: 0;
+    }
+
+    .leaderboard-badges { display: flex; gap: 10px; flex-wrap: wrap; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 12px;
+      border-radius: 999px;
+      background: #eef4fb;
+      border: 1px solid var(--line);
+      color: var(--blue);
+      font-size: 12px;
+      font-weight: 800;
+      transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+    }
+
+    a.badge:hover {
+      background: #e3eefc;
+      border-color: #bad1ed;
+      color: var(--text);
+    }
+
+    .capability-figure {
+      margin: 0;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      background: linear-gradient(180deg, rgba(255,255,255,0.96), rgba(244,249,255,0.92));
+      box-shadow: var(--shadow);
+    }
+
+    .capability-figure img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 18px;
+    }
+
+    .capability-figure figcaption {
+      margin-top: 12px;
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+    }
+
+    .capability-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin: 18px 0 22px;
+    }
+
+    .stat-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 999px;
+      background: #f3f8ff;
+      border: 1px solid var(--line);
+      color: var(--text);
+      box-shadow: 0 8px 20px rgba(15, 35, 65, 0.05);
+    }
+
+    .stat-badge .value {
+      color: var(--blue);
+      font-size: 14px;
+      font-weight: 800;
+      line-height: 1;
+    }
+
+    .stat-badge .label {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+
+    .table-wrap {
+      overflow: auto;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: white;
+    }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      min-width: 0;
+    }
+
+    th, td {
+      padding: 14px 12px;
+      border-bottom: 1px solid #ebf0f7;
+      text-align: left;
+      font-size: 14px;
+    }
+
+    thead th {
+      color: var(--muted-2);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      background: #f8fbff;
+      line-height: 1.35;
+      white-space: normal;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+      text-align: center;
+    }
+
+    tbody tr:hover { background: #fafcff; }
+    .rank { font-weight: 800; color: var(--blue); }
+    .score { font-weight: 800; }
+    .sortable {
+      cursor: pointer;
+      user-select: none;
+      white-space: normal;
+      transition: color 0.18s ease;
+    }
+    .leaderboard-table thead th.sortable {
+      text-align: center;
+    }
+    .leaderboard-table thead th.sortable .header-label {
+      display: block;
+      text-align: center;
+    }
+    .sortable:hover { color: var(--text); }
+    .sort-indicator {
+      font-size: 0.85em;
+      opacity: 0.7;
+      margin-left: 0;
+      display: inline-block;
+    }
+    .sort-indicator:not(:empty) {
+      margin-left: 6px;
+    }
+    .sortable.active .sort-indicator {
+      opacity: 1;
+      font-weight: 700;
+    }
+    .score-bar {
+      width: 140px;
+      height: 10px;
+      background: #ebf0f7;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .score-bar span {
+      display: block;
+      height: 100%;
+      background: linear-gradient(90deg, var(--blue), var(--teal));
+      border-radius: inherit;
+    }
+
+    .resource-card { display: block; }
+    .resource-card:hover { border-color: #bad1ed; transform: translateY(-1px); }
+
+    .submission-layout {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 16px;
+    }
+
+    .step-list {
+      display: grid;
+      gap: 14px;
+    }
+
+    .step {
+      display: grid;
+      grid-template-columns: 42px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+      padding: 16px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: white;
+    }
+
+    .step-num {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: #eef4fb;
+      color: var(--blue);
+      font-weight: 800;
+    }
+
+    .step h3 {
+      margin: 0 0 8px;
+      font-size: 18px;
+      letter-spacing: -0.03em;
+    }
+
+    .step p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .submission-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+    }
+
+    .footer {
+      margin-top: 24px;
+      color: var(--muted);
+      font-size: 14px;
+      text-align: center;
+    }
+
+    @media (max-width: 1120px) {
+      .page { grid-template-columns: 1fr; }
+      .sidebar {
+        position: relative;
+        top: auto;
+      }
+      .eval-grid { grid-template-columns: 1fr; }
+      .bench-layout, .compare, .grid-4 { grid-template-columns: 1fr 1fr; }
+      .stats { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    }
+
+    @media (max-width: 760px) {
+      .topbar { height: auto; }
+      .topbar-inner {
+        width: calc(100% - 24px);
+        padding: 12px 0;
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .top-links { justify-content: space-between; }
+      .hero, .section { padding: 20px; }
+      .grid-2, .grid-3, .grid-4, .bench-layout, .compare, .stats, .submission-layout { grid-template-columns: 1fr; }
+      .section-title { font-size: 28px; }
+      .hero-logo-image {
+        width: min(460px, 88vw);
+      }
+    }
+    /* Center all columns EXCEPT Overall (column 3) */
+    .leaderboard-table th:not(:nth-child(3)),
+    .leaderboard-table td:not(:nth-child(3)) {
+      text-align: center;
+    }
+
+    .leaderboard-table {
+      table-layout: fixed;
+      width: 100%;
+    }
+
+    .leaderboard-table .col-rank {
+      width: 54px;
+    }
+
+    .leaderboard-table .col-agent {
+      width: 120px;
+    }
+
+    .leaderboard-table .col-model {
+      width: 128px;
+    }
+
+    .leaderboard-table .col-metric {
+      width: calc((100% - 54px - 120px - 128px) / 5);
+    }
+
+    .leaderboard-table thead th:nth-child(1),
+    .leaderboard-table thead th:nth-child(2),
+    .leaderboard-table thead th:nth-child(3) {
+      white-space: nowrap;
+      overflow-wrap: normal;
+      text-align: center;
+      vertical-align: middle;
+    }
+
+    .leaderboard-table tbody td:nth-child(1),
+    .leaderboard-table tbody td:nth-child(2),
+    .leaderboard-table tbody td:nth-child(3) {
+      text-align: center;
+      vertical-align: middle;
+    }
+
+    .model-cell {
+      min-width: 0;
+      vertical-align: middle;
+    }
+
+    .model-name {
+      display: inline-block;
+      margin-bottom: 2px;
+    }
+
+    .model-date {
+      display: inline-block;
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .rank {
+      vertical-align: middle;
+      font-weight: 800;
+      color: var(--blue);
+    }
+
+    .rank-num {
+      font-weight: 800;
+      font-size: 16px;
+      color: var(--blue);
+    }
+
+    .agent-link {
+      color: var(--muted);
+      text-decoration: none;
+    }
+
+    .agent-link:hover {
+      color: var(--blue);
+      text-decoration: underline;
+    }
+
+    .agent-link em {
+      font-style: italic;
+    }
+
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <div class="brand-mark">
+          <img src="/static/brand-logo.png" alt="VAKRA brand mark">
+        </div>
+        <div class="brand-copy">
+          <div>VAKRA</div>
+          <small>eValuating API and Knowledge Retrieval Agents using multi-hop, multi-source dialogues</small>
+        </div>
+      </a>
+
+      <nav class="top-links" aria-label="Primary">
+        <a href="#overview">Overview</a>
+        <a href="https://huggingface.co/datasets/ibm-research/VAKRA" onclick="event.preventDefault();var opened=window.open(this.href,'_blank','noopener,noreferrer');if(!opened){navigator.clipboard&&navigator.clipboard.writeText(this.href);alert('Could not open tab. URL copied to clipboard:\n'+this.href);}">Dataset</a>
+        <a href="#leaderboard">Leaderboard</a>
+        <a href="#submission">Submission</a>
+        <a href="https://arxiv.org/abs/2608.12282">Paper</a>
+        <details class="top-dropdown">
+          <summary>Blog</summary>
+          <div class="top-dropdown-menu">
+            <a href="https://www.ibm.com/new/announcements/introducing-vakra-benchmark" target="_blank">Release</a>
+            <a href="https://huggingface.co/blog/ibm-research/vakra-benchmark-analysis" target="_blank">Dataset Description</a>            
+            <a href="https://huggingface.co/blog/ibm-research/vakra-benchmark-analysis#evaluation-framework" target="_blank">Evaluation & Error Analysis</a>
+          </div>
+        </details>
+        <details class="top-dropdown">
+          <summary>SemEval 2027</summary>
+          <div class="top-dropdown-menu">
+            <a href="https://semeval.github.io/SemEval2027/">SemEval 2027 Tasks</a>
+            <a href="https://forms.gle/2MLpxaU1kcD1SbCm7">SemEval Registration</a>
+            <a href="https://sites.google.com/view/vakrasemeval2027">VAKRA Task website</a>
+            <a href="https://groups.google.com/g/vakra-advanced">Mailing list</a>
+          </div>
+        </details>
+      </nav>
+
+      <a class="top-cta" href="#resources">Get started</a>
+    </div>
+  </header>
+
+  <div class="page" id="top">
+    <aside class="sidebar-stack" aria-label="Contents and news">
+      <div class="sidebar">
+        <div class="sidebar-title">Contents</div>
+        <nav class="toc">
+          <a href="#overview">About</a>
+          <a href="#leaderboard">Leaderboard</a>
+          <a href="#capabilities">Core capabilities</a>
+          <a href="#resources">Get started</a>
+          <a href="#submission">Submission Guidelines</a>        
+          <!-- <a href="#why">Benchmark Description</a> -->
+          <a href="#evaluation">Evaluation & Scoring</a>
+          <a href="https://github.com/IBM/vakra/issues/new?template=leaderboard_submission.md" target="_blank">Contact Us</a>        
+          <!-- <a href="#reasoning">Reasoning tasks</a> -->
+        </nav>
+        <div class="sidebar-note">
+          This work is licensed under a CC-BY-NC-SA-4.0
+        </div>
+      </div>
+      <div class="sidebar sidebar-news-card">
+        <div class="sidebar-news">
+        <div class="sidebar-news-title">News</div>
+            <div class="sidebar-news-item">
+              <span class="sidebar-news-date">Nov 30, 2026</span>
+              <a href="https://github.com/cuga-project/cuga-agent" target="_blank">CUGA Agent</a> joins the leaderboard using GPT-OSS-120B.
+            </div>
+            <div class="sidebar-news-item">
+              <span class="sidebar-news-date">Sep 30, 2026</span>
+              <strong>VAKRA-Advanced was selected as Task 11 at SemEval 2027</strong>, co-located with ACL 2027.
+            </div>
+            <div class="sidebar-news-item">
+              <span class="sidebar-news-date">Aug 12, 2026</span>
+              The <a href="https://arxiv.org/abs/2608.12282">VAKRA paper</a> was released on arXiv.
+            </div>
+            <div class="sidebar-news-item">
+              <span class="sidebar-news-date">May 21, 2026</span>
+              <a href="https://research.clerktree.com/juris" target="_blank">Juris Agent</a> ranks second on the leaderboard for tool selection capability.
+            </div>        
+            <div class="sidebar-news-item">
+              <span class="sidebar-news-date">Apr 15, 2026</span>
+              We released a detailed <a href="https://huggingface.co/blog/ibm-research/vakra-benchmark-analysis/" target="_blank">Hugging Face blog </a> covering the dataset design, evaluation description, and stage-wise error analysis of model behavior on VAKRA.
+            </div>
+            <div class="sidebar-news-item">
+              <span class="sidebar-news-date">Mar 24, 2026</span>
+              VAKRA opened leaderboard submissions. You can also browse setup details and code in the <a href="https://github.com/IBM/vakra" target="_blank">GitHub repository</a>.
+            </div>
+            <div class="sidebar-news-item">
+              <span class="sidebar-news-date">Mar 23, 2026</span>
+              The <a href="https://huggingface.co/datasets/ibm-research/VAKRA" target="_blank">dataset release</a> is live, including executable tasks, benchmark assets, and evaluation inputs for reproducible leaderboard runs.
+            </div>          
+            <div class="sidebar-news-item">
+              <span class="sidebar-news-date">Mar 22, 2026</span>
+              Released the public <a href="https://www.ibm.com/new/announcements/introducing-vakra-benchmark" target="_blank">VAKRA benchmark</a>.
+            </div>
+        </div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <section class="hero" id="overview">
+        <div class="hero-inner">
+          <!-- <div class="eyebrow">Public benchmark for enterprise AI agents</div> -->
+          <div class="hero-logo" aria-label="VAKRA logo">
+            <div class="hero-logo-copy">
+              <img class="hero-logo-image" src="/static/vakra-hero.svg" alt="VAKRA logo">
+            </div>
+          </div>
+          <!-- <p>
+            Evaluating AI agents with executable APIs,
+            document retrieval, and policy-constrained interaction.
+          </p> -->
+          <div class="hero-actions">
+            <a class="btn secondary" href="https://huggingface.co/datasets/ibm-research/VAKRA" target="_blank">View Dataset</a>
+            <!-- <a class="btn primary" href="https://huggingface.co/datasets/ibm-research/VAKRA" onclick="event.preventDefault();var opened=window.open(this.href,'_blank','noopener,noreferrer');if(!opened){navigator.clipboard&&navigator.clipboard.writeText(this.href);alert('Could not open tab. URL copied to clipboard:\n'+this.href);}">View dataset</a> -->
+            <a class="btn secondary" href="https://huggingface.co/blog/ibm-research/vakra-benchmark-analysis/">Blog</a>
+            <a class="btn primary" href="https://forms.gle/2MLpxaU1kcD1SbCm7">SemEval Registration</a>
+            <a class="btn secondary" href="https://github.com/IBM/vakra" target="_blank">GitHub repo</a>            
+            <a class="btn secondary" href="https://arxiv.org/abs/2608.12282">Paper</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- <section class="hero" id="overview">
+
+        <h1 class="hero-title">VAKRA</h1>
+
+        <p class="hero-desc">
+          Evaluating <strong>multi-hop, multi-source,
+          multi-tool AI agents</strong> in realistic enterprise workflows with executable APIs,
+          document retrieval, and policy-constrained interaction.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn primary" href="https://huggingface.co/datasets/ibm-research/VAKRA" onclick="event.preventDefault();var opened=window.open(this.href,'_blank','noopener,noreferrer');if(!opened){navigator.clipboard&&navigator.clipboard.writeText(this.href);alert('Could not open tab. URL copied to clipboard:\n'+this.href);}">View dataset</a>
+          <a class="btn secondary" href="https://github.com/IBM/vakra" target="_blank">GitHub repo</a>
+          <a class="btn secondary" href="#leaderboard">Explore results</a>
+          <a class="btn secondary" href="#resources">Blog (Coming Soon)</a>
+        </div>
+
+      </section>       -->
+
+      <section class="section" id="leaderboard">
+        <div class="section-header">
+          <div>
+            <div class="kicker">Leaderboard</div>
+            <h2 class="section-title">Agent Evaluation Overview</h2>
+            <!-- <p class="section-desc">
+              We evaluate four increasingly difficult capabilities through trace-level evaluation of agent performance across multi-hop, multi-source, and policy-constrained tasks.
+            </p> -->
+          </div>
+          <!-- <div class="leaderboard-badges">
+            <a class="badge" href="#capabilities">Task Descriptions</a>
+            <a class="badge" href="#evaluation">Evaluation Metric</a>
+            <a class="badge" href="#capabilities">Multi-source</a>
+          </div> -->
+        </div>
+
+        <div class="table-wrap">
+          <table id="leaderboard-table" class="leaderboard-table">
+            <colgroup>
+              <col class="col-rank">
+              <col class="col-agent">
+              <col class="col-model">
+              <col class="col-metric">
+              <col class="col-metric">
+              <col class="col-metric">
+              <col class="col-metric">
+              <col class="col-metric">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Agent</th>
+                <th>Model</th>
+                <th class="sortable" data-sort="overall">
+                  <span class="header-label">Overall <span class="sort-indicator"></span></span>
+                </th>
+                <th class="sortable" data-sort="api_chaining">
+                  <span class="header-label">API chaining <span class="sort-indicator"></span></span>
+                </th>
+                <th class="sortable" data-sort="tool_selection">
+                  <span class="header-label">Tool<br>selection<span class="sort-indicator"></span></span>
+                </th>
+                <th class="sortable" data-sort="multihop">
+                  <span class="header-label">Multihop Reasoning<span class="sort-indicator"></span></span>
+                </th>
+                <th class="sortable" data-sort="multiturn">
+                  <span class="header-label">MultiHop MultiSource<br>Policy adherence
+                  <span class="sort-indicator"></span></span>
+                </th>
+              </tr>
+            </thead>
+
+            <tbody id="leaderboard-tbody">
+              <tr><td colspan="8" style="text-align:center;padding:24px;color:var(--muted)">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="section-desc">** Scores for each capability measure the percentage of queries a model successfully completes end-to-end</p>        
+      </section>
+
+      <!-- <section class="section" id="workflow">
+        <div class="section-header">
+          <div>
+            <div class="kicker">How it works</div>
+            <h2 class="section-title">Deterministic, executable, reproducible evaluation</h2>
+            <p class="section-desc">
+              VAKRA verifies full execution traces by replaying tool calls against persistent backends.
+            </p>
+          </div>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="value">8,000+</div><div class="label">Executable APIs</div></div>
+          <div class="stat"><div class="value">60+</div><div class="label">Enterprise-style domains</div></div>
+          <div class="stat"><div class="value">3–7</div><div class="label">Reasoning steps per task</div></div>
+          <div class="stat"><div class="value">Trace</div><div class="label">Trajectory-level verification</div></div>
+        </div>
+      </section> -->
+      
+      <section class="section" id="capabilities">
+        <div class="section-header">
+          <div>
+            <div class="kicker">Core benchmark capabilities</div>
+            <h2 class="section-title">Four increasingly complex capabilities</h2>
+            <p class="section-desc">We evaluates core agent capabilities—entity resolution, schema alignment, retrieval, tool selection, and policy adherence through four tasks</p>
+          </div>
+        </div>
+        <div class="capability-badges">
+          <div class="stat-badge"><span class="value">8,000+</span><span class="label">Executable APIs</span></div>
+          <div class="stat-badge"><span class="value">60+</span><span class="label">diverse domains</span></div>
+          <div class="stat-badge"><span class="value">3–7</span><span class="label">Reasoning steps per task</span></div>
+          <div class="stat-badge"><span class="value">Trace</span><span class="label">Trajectory-level verification</span></div>
+        </div>
+        <figure class="capability-figure">
+          <img
+            src="/static/vakra_capabilities_diagram.png"
+            alt="VAKRA benchmark capabilities diagram showing API Chaining, Tool Selection, MultiHop Reasoning over structured APIs, and MultiHop MultiSource with Policy Adherence." />
+          <figcaption>
+            Capability overview spanning diverse API interaction styles and complex reasoning workflows.
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="section" id="submission">
+        <div class="section-header">
+          <div>
+            <div class="kicker">Submission</div>
+            <h2 class="section-title">Submit through SemEval 2027</h2>
+            <p class="section-desc">
+              Leaderboard submissions are currently accepted exclusively through SemEval 2027 Task 11.
+            </p>
+          </div>
+          <!-- <div class="leaderboard-badges">
+            <div class="badge">Public</div>
+            <div class="badge">Reproducible</div>
+            <div class="badge">Issue-based review</div>
+          </div> -->
+        </div>
+
+        <div class="submission-layout">
+          <div class="step-list">
+            <div class="step">
+              <div class="step-num">01</div>
+              <div>
+                <h3>Run the benchmark</h3>
+                <p>
+                  Evaluate your agent on the released VAKRA capabilities using the benchmark runner and evaluator present in the <a class="inline-link" href="https://github.com/IBM/VAKRA" target="_blank">github repository</a>.
+                </p>
+              </div>
+            </div>
+            <div class="step">
+              <div class="step-num">02</div>
+              <div>
+                <h3>Validate the output</h3>
+                <p>
+                  Use <a class="inline-link" href="https://github.com/IBM/vakra/blob/main/validate_output.py" target="_blank">validate_output.py</a> to check your benchmark output locally.
+                </p>
+              </div>
+            </div>
+            <div class="step">
+              <div class="step-num">03</div>
+              <div>
+                <h3>Follow the SemEval submission instructions</h3>
+                <p>
+                  Check the <a class="inline-link" href="https://sites.google.com/view/vakrasemeval2027">task website</a> for competition submission instructions.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="kicker">Quick links</div>
+            <h3>Submission resources</h3>
+            <p>
+              Everything needed to prepare a leaderboard entry is linked here.
+            </p>
+            <div class="submission-actions">
+              <a class="btn primary" href="https://forms.gle/2MLpxaU1kcD1SbCm7">Register for SemEval</a>
+              <a class="btn secondary" href="https://github.com/IBM/vakra" target="_blank">View benchmark repo</a>
+              <a class="btn secondary" href="https://huggingface.co/datasets/ibm-research/VAKRA" onclick="event.preventDefault();var opened=window.open(this.href,'_blank','noopener,noreferrer');if(!opened){navigator.clipboard&&navigator.clipboard.writeText(this.href);alert('Could not open tab. URL copied to clipboard:\n'+this.href);}">View dataset</a>
+            </div>
+            <div class="pill-row">
+              <div class="pill">Model name</div>
+              <div class="pill">Agent setup</div>
+              <div class="pill">Capability scores</div>
+              <div class="pill">Run details</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="resources">
+        <div class="section-header">
+          <div>
+            <div class="kicker">Resources</div>
+            <h2 class="section-title">Get started</h2>
+            <!-- <p class="section-desc">Point these cards to your paper, code, environments, and submission instructions.</p> -->
+          </div>
+        </div>
+        <div class="grid-4">
+          <a class="card resource-card" href="https://github.com/IBM/vakra" target="_blank">
+            <div class="kicker">Code</div>
+            <h3>Framework and scripts</h3>
+            <p>Setup docs, baseline agents, and reproducible experiments.</p>
+          </a>
+          <a class="card resource-card" href="https://github.com/IBM/vakra/blob/main/setup.md" target="_blank">
+            <div class="kicker">Environment</div>
+            <h3>Executable backends</h3>
+            <p>Setup MCP based local APIs and retrieval stack.</p>
+          </a>
+          <a class="card resource-card" href="https://forms.gle/2MLpxaU1kcD1SbCm7">
+            <div class="kicker">Submission</div>
+            <h3>Register for SemEval</h3>
+            <p>Register for VAKRA-Advanced to access the evaluation dataset.</p>
+          </a>
+          <a class="card resource-card" href="https://arxiv.org/abs/2608.12282">
+            <div class="kicker">Paper</div>
+            <h3>Benchmark paper</h3>
+            <p>Read the VAKRA benchmark paper on arXiv.</p>
+          </a>
+        </div>
+      </section>
+
+      <!-- <section class="section" id="why">
+        <div class="section-header">
+          <div>
+            <div class="kicker">Why VAKRA</div>
+            <h2 class="section-title">Benchmarks the reasoning stack, not just the final answer</h2>
+
+            <p class="section-desc">
+              Enterprise agents must resolve entities, align schemas, retrieve supporting text,
+              select tools under ambiguity, and follow natural-language policies in the same interaction.
+            </p>
+          </div>
+        </div>
+        
+        <div class="bench-layout">
+          <div>
+            <div class="grid-3">
+              <div class="card">
+                <div class="icon-badge">API</div>
+                <h3>Structured APIs</h3>
+                <p>8,000+ executable APIs grounded in real databases and enterprise-style tasks.</p>
+              </div>
+              <div class="card">
+                <div class="icon-badge">DOC</div>
+                <h3>Document repositories</h3>
+                <p>Unstructured corpora that condition tool calls and enable cross-source grounding.</p>
+              </div>
+              <div class="card">
+                <div class="icon-badge">POL</div>
+                <h3>Policy constraints</h3>
+                <p>Query-dependent rules that control source selection and operational compliance.</p>
+              </div>
+            </div>
+
+            <div class="pill-row">
+              <div class="pill">Entity disambiguation</div>
+              <div class="pill">Schema alignment</div>
+              <div class="pill">Identifier chaining</div>
+              <div class="pill">Trace verification</div>
+              <div class="pill">Multi-turn state</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="kicker">Illustrative trace</div>
+            <div class="trace-box">
+              <div><span>user&gt;</span> resolve delayed shipment for Acme customer</div>
+              <div><span>agent&gt;</span> disambiguate customer record across CRM</div>
+              <div><span>tool:crm.lookup</span> → 3 candidate profiles</div>
+              <div><span>agent&gt;</span> align shipment id with logistics schema</div>
+              <div><span>tool:shipments.search</span> → customs delay</div>
+              <div><span>retrieval</span> → compensation policy section 4.2</div>
+              <div><span>agent&gt;</span> determine eligibility threshold</div>
+              <div><span>tool:finance.credit_preview</span> → refund + voucher valid</div>
+              <div><span>agent&gt;</span> produce policy-compliant response</div>
+            </div>
+          </div>
+        </div>
+        
+        
+      </section> -->
+
+      <section class="section" id="evaluation">
+        <div class="section-header">
+          <div>
+            <div class="kicker">Evaluation</div>
+            <h2 class="section-title">Replay-based evaluation and scoring</h2>
+            <p class="section-desc">
+              The evaluator replays predicted tool trajectories against the live VAKRA MCP environment, injects fresh tool responses, and scores whether the final answer is correct and grounded in executed tool outputs. Scores for each capability are based on three separate judgments of the same model output to account for judge variance.
+            </p>
+          </div>
+          <!-- <div class="leaderboard-badges">
+            <div class="badge">Last-turn scoring</div>
+            <div class="badge">MCP replay</div>
+          </div> -->
+        </div>
+
+        <div class="eval-grid">
+          <div class="card">
+            <div class="icon-badge">01</div>
+            <h3>Scoring pipeline</h3>
+              <p>The current scorer evaluates the last turn for each dialogue. A waterfall judge is constructed using the following three judges :</p>            
+            <ul class="eval-list">
+              <li><strong>Policy check </strong> is only used for the multi-source with policy adherence capability. The output is programatically validated based on the policy per data sample.</li>                            
+              <li><strong>Exact-match tool-response check:</strong> looks for expected ground-truth tool responses in the predicted response set.</li>
+              <li><strong>Correctness check:</strong> if exact match fails, an LLM judge compares the predicted final answer to the ground-truth final answer.</li>
+              <li><strong>Groundedness check:</strong> acceptable answers are then checked against the executed tool outputs.</li>
+              <li><strong>Aggregation:</strong> turn scores are combined into a dialogue score using the default <code>mean</code> policy.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="icon-badge">02</div>
+            <h3>Aggregate Benchmark Score</h3>
+            <ul class="eval-list">
+              <li>Each of the four core capabilities are equally weighted to obtain the overall bechmark score.</li>
+              <li>For <strong>multi-source with policy adherence</strong> capability multi-source queries have twice the weightage of queries requiring only APIs or only retrievers to answer.</li>
+            </ul>
+            <figure class="equation-figure">
+              <div class="math-display">
+\[
+\begin{aligned}
+\mathrm{Benchmark\ Score}
+&=
+\frac{1}{4}
+\Bigg(
+\frac{\#\ \mathrm{correct}_{\mathrm{api\_chaining}}}{\#\ \mathrm{total}_{\mathrm{api\_chaining}}}
+\\[8pt]
+&\qquad+
+\frac{\#\ \mathrm{correct}_{\mathrm{tool\_selection}}}{\#\ \mathrm{total}_{\mathrm{tool\_selection}}}
+\\[8pt]
+&\qquad+
+\frac{\#\ \mathrm{correct}_{\mathrm{multihop\_reasoning}}}{\#\ \mathrm{total}_{\mathrm{multihop\_reasoning}}}
+\\[8pt]
+&\qquad+
+\frac{
+\begin{aligned}
+\left(\#\ \mathrm{correct\ multi\text{-}source\ queries} \times 2\right) \\
++\left(\#\ \mathrm{correct\ API\ only\ or\ RAG\ only\ queries}\right)
+\end{aligned}
+}{
+\begin{aligned}
+\left(\#\ \mathrm{total\ multi\text{-}source\ queries} \times 2\right) \\
++\left(\#\ \mathrm{total\ API\ only\ or\ RAG\ only\ queries}\right)
+\end{aligned}
+}
+\Bigg)
+\end{aligned}
+\]
+              </div>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <div class="footer">
+        VAKRA is built for reproducible evaluation of multi-hop, multi-source, multi-tool agents.
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // ── Leaderboard: fetch from API and render rows ──────────────────────────
+    (function () {
+      const tbody = document.getElementById('leaderboard-tbody');
+
+      function fmt(val) {
+        return val === null || val === undefined ? '—' : Number(val).toFixed(2);
+      }
+
+      function buildRow(entry) {
+        const s = entry.scores;
+        const overall = Number(entry.overall) || 0;
+        const barPct = Math.max(0, Math.min(overall, 100)).toFixed(1);
+        const rank = String(entry.rank).padStart(2, '0');
+        const tr = document.createElement('tr');
+        tr.dataset.overall  = entry.overall;
+        tr.dataset.api_chaining = s.api_chaining;
+        tr.dataset.tool_selection = s.tool_selection;
+        tr.dataset.multihop = s.multihop;
+        tr.dataset.multiturn = s.multiturn;
+        tr.innerHTML = `
+          <td class="rank"><div class="rank-num">${rank}</div></td>
+          <td class="agent-cell">
+            <a href="${entry.agent_url}" target="_blank" class="agent-link"><em>${entry.agent}</em></a><br>
+            <span class="model-date">${entry.date}</span>
+          </td>
+          <td class="model-cell">
+            <strong class="model-name">${entry.model}</strong>
+          </td>
+          <td>
+            <div class="score">${fmt(entry.overall)}</div>
+            <div class="score-bar"><span style="width:${barPct}%"></span></div>
+          </td>
+          <td>${fmt(s.api_chaining)}</td>
+          <td>${fmt(s.tool_selection)}</td>
+          <td>${fmt(s.multihop)}</td>
+          <td>${fmt(s.multiturn)}</td>`;
+        return tr;
+      }
+
+      fetch('/api/leaderboard')
+        .then(r => r.json())
+        .then(rows => {
+          tbody.innerHTML = '';
+          if (!rows.length) {
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted)">No entries yet.</td></tr>';
+            return;
+          }
+          rows.forEach(entry => tbody.appendChild(buildRow(entry)));
+          // Re-run the sort to apply default sort state
+          const table = document.getElementById('leaderboard-table');
+          if (table) sortTable('overall', 'desc');
+        })
+        .catch(() => {
+          tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:24px;color:#dc2626">Failed to load leaderboard data.</td></tr>';
+        });
+    })();
+
+    // ── Active nav links on scroll ───────────────────────────────────────────
+    const links = [...document.querySelectorAll('.toc a, .top-links a')];
+    const sections = [...document.querySelectorAll('main [id]')];
+
+    const setActive = () => {
+      const scroll = window.scrollY + 120;
+      let current = sections[0]?.id;
+      for (const section of sections) {
+        if (section.offsetTop <= scroll) current = section.id;
+      }
+      links.forEach(link => {
+        const target = link.getAttribute('href')?.replace('#', '');
+        link.classList.toggle('active', target === current);
+      });
+    };
+
+    window.addEventListener('scroll', setActive, { passive: true });
+    window.addEventListener('load', setActive);
+
+    // ── Leaderboard: sort logic ──────────────────────────────────────────────
+    let _lbSortKey = 'overall';
+    let _lbSortDir = 'desc';
+
+    function sortTable(sortKey, direction) {
+      const table = document.getElementById('leaderboard-table');
+      if (!table) return;
+      const tbody = table.querySelector('tbody');
+      const headers = table.querySelectorAll('th.sortable');
+
+      if (direction !== undefined) {
+        _lbSortKey = sortKey;
+        _lbSortDir = direction;
+      } else if (_lbSortKey === sortKey) {
+        _lbSortDir = _lbSortDir === 'desc' ? 'asc' : 'desc';
+      } else {
+        _lbSortKey = sortKey;
+        _lbSortDir = 'desc';
+      }
+
+      const rows = Array.from(tbody.querySelectorAll('tr[data-overall]'));
+      rows.sort((a, b) => {
+        const aVal = parseFloat(a.dataset[_lbSortKey]);
+        const bVal = parseFloat(b.dataset[_lbSortKey]);
+        return _lbSortDir === 'asc' ? aVal - bVal : bVal - aVal;
+      });
+      rows.forEach(row => tbody.appendChild(row));
+
+      // Update rank numbers
+      rows.forEach((row, i) => {
+        const rankNum = row.querySelector('.rank-num');
+        if (rankNum) rankNum.textContent = String(i + 1).padStart(2, '0');
+      });
+
+      // Update header indicators
+      headers.forEach(header => {
+        const key = header.dataset.sort;
+        const indicator = header.querySelector('.sort-indicator');
+        header.classList.toggle('active', key === _lbSortKey);
+        indicator.textContent = key === _lbSortKey ? (_lbSortDir === 'desc' ? '↓' : '↑') : '↕';
+      });
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      const headers = document.querySelectorAll('#leaderboard-table th.sortable');
+      headers.forEach(header => {
+        header.addEventListener('click', () => sortTable(header.dataset.sort));
+      });
+    });
+  </script>
+</body>
+</html>
