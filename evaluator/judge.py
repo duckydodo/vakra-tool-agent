@@ -81,14 +81,24 @@ class LLMJudge:
             or os.getenv("JUDGE_BACKEND")
         )
         if backend is None:
-            backend = "rits" # Use RITS as default judge backend if not specified
+            if not os.getenv("RITS_API_KEY") and os.getenv("OPENAI_API_KEY"):
+                backend = "openai"
+            else:
+                backend = "rits" # Use RITS as default judge backend if not specified
 
         backend = backend.lower()
+        if backend == "openai":
+            return ChatOpenAI(
+                model=config.get("model_name") or os.getenv("MODEL_NAME", "gpt-4o"),
+                base_url=os.getenv("OPENAI_BASE_URL"),
+                api_key=os.getenv("OPENAI_API_KEY"),
+                temperature=0,
+            )
         if backend == "rits":
             return ChatRits(config)
         if backend == "groq":
             return ChatGroq(config)
-        raise ValueError(f"Unsupported judge backend: {backend!r}. Expected 'groq' or 'rits'.")
+        raise ValueError(f"Unsupported judge backend: {backend!r}. Expected 'openai', 'groq', or 'rits'.")
 
     def invoke(self, prompt:str) -> str:
         res = self.llm.invoke(prompt).content
