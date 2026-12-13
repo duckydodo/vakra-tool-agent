@@ -87,6 +87,11 @@ class AgentInterface(ABC):
 class LangGraphReActAgent(AgentInterface):
     """LangGraph ReAct agent with optional handle-based result management and tool shortlisting."""
 
+    _CONCISE_ANSWER_INSTRUCTION = (
+        "Once all required tool calls are complete, respond with ONLY the final "
+        "entity, list, or number directly without filler preamble."
+    )
+
     def __init__(
         self,
         llm: BaseChatModel,
@@ -94,6 +99,8 @@ class LangGraphReActAgent(AgentInterface):
         top_k_tools: int = 0,
         initial_data_handle: str | None = None,
         max_iterations: int | None = None,
+        dynamic_shortlist: bool = True,
+        normalize_answer: bool = True,
         **kwargs,
     ):
         """
@@ -111,19 +118,27 @@ class LangGraphReActAgent(AgentInterface):
             max_iterations: Maximum number of agent loop iterations. Maps to
                             LangGraph's recursion_limit (×2 + 1). None uses
                             LangGraph defaults.
+            dynamic_shortlist: If True (default), re-shortlist tools after each
+                               ToolMessage using the latest observation.
+            normalize_answer: If True (default), instruct concise direct answers
+                              and strip common wrapper prefixes from final output.
         """
         self._llm = llm
         self._tools = tools or []
         self._max_iterations = max_iterations
+        self._dynamic_shortlist = dynamic_shortlist
+        self._normalize_answer_enabled = normalize_answer
 
         logger.debug(
             "Initializing LangGraphReActAgent: llm=%s, tools=%d, top_k_tools=%d, "
-            "initial_data_handle=%s, max_iterations=%s",
+            "initial_data_handle=%s, max_iterations=%s, dynamic_shortlist=%s, normalize_answer=%s",
             type(llm).__name__,
             len(self._tools),
             top_k_tools,
             initial_data_handle,
             max_iterations,
+            dynamic_shortlist,
+            normalize_answer,
         )
 
         # Initial data handle and peek (set per-query by the benchmark runner)
@@ -171,6 +186,11 @@ class LangGraphReActAgent(AgentInterface):
             except (KeyError, TypeError):
                 pass
 
+        concise_line = (
+            f"\n- {self._CONCISE_ANSWER_INSTRUCTION}"
+            if self._normalize_answer_enabled
+            else ""
+        )
         return f"""
 You are a helpful data analysis assistant. Use the available tools and data to answer queries.
 Think step by step and provide reasoning for the action that you are planning to take.
@@ -183,12 +203,141 @@ IMPORTANT - Tool Result Handles:
   Call: sort_data(data_label="filtered_superhero_1", key_name="age", ...)
 - Always use handles to reference previous results in tool chains
 - Make at most a single tool call per iteration. Once you have the information necessary to answer the query, return the answer with no additional tool calls.
-- If you receive an error from the tool, reason over why your previous action resulted in that error and make the appropriate fix.
+- If you receive an error from the tool, reason over why your previous action resulted in that error and make the appropriate fix.{concise_line}
 
 INITIAL DATA:
 - The initial dataset for this task is available as handle: "{self._initial_data_handle}"{initial_data_info}
 - Start by using this handle in your first tool call
         """
+
+    @staticmethod
+    def _extract_observation_summary(content: str, max_chars: int = 200) -> str:
+        """Extract key field names/values from a ToolMessage, truncated to <= max_chars."""
+        if not content:
+            return ""
+        text = content.strip()
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                parts = [f"{k}: {v}" for k, v in parsed.items()]
+                summary = ", ".join(parts)
+            elif isinstance(parsed, list):
+                summary = ", ".join(str(x) for x in parsed[:5])
+            else:
+                summary = str(parsed)
+        except (json.JSONDecodeError, TypeError):
+            summary = " ".join(text.split())
+
+        if len(summary) > max_chars:
+            return summary[:max_chars].rstrip()
+        return summary
+
+    @staticmethod
+    def _normalize_answer(text: str) -> str:
+        """Strip common filler preambles and trailing periods while preserving JSON/lists."""
+        if not text:
+            return text
+        cleaned = text.strip()
+
+        # Preserve valid JSON structures (lists, dicts, numbers, booleans)
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, (list, dict)):
+                return cleaned
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+        prefix_pattern = re.compile(
+            r"^(?:the\s+(?:final\s+)?(?:answer|result)\s+is\s*:?\s+|"
+            r"(?:final\s+)?answer\s*:\s+|"
+            r"result\s*:\s+)",
+            re.IGNORECASE,
+        )
+        cleaned = prefix_pattern.sub("", cleaned).strip()
+
+        # Re-check JSON after stripping prefix (e.g. 'The answer is ["a", "b"]')
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, (list, dict)):
+                return cleaned
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+        # Strip a single trailing period on single-line scalar/entity answers
+        if "\n" not in cleaned and cleaned.endswith(".") and not cleaned.endswith(".."):
+            candidate = cleaned[:-1].strip()
+            if len(candidate.split()) <= 8:
+                cleaned = candidate
+
+        return cleaned
+
+    async def _run_dynamic_react(
+        self,
+        lc_messages: list,
+        query: str,
+        initial_tools: List[StructuredTool],
+    ) -> tuple[dict, List[str]]:
+        """Run a step-by-step ReAct loop that dynamically re-shortlists tools after observations."""
+        messages = list(lc_messages)
+        current_tools = list(initial_tools)
+        full_tool_map = {t.name: t for t in self._tools}
+        invoked_names: set[str] = set()
+        seen_shortlisted: dict[str, None] = {t.name: None for t in current_tools}
+
+        max_steps = self._max_iterations if self._max_iterations is not None else 25
+
+        for _ in range(max_steps):
+            bound_llm = self._llm.bind_tools(current_tools) if current_tools else self._llm
+            ai_msg = await bound_llm.ainvoke(messages)
+            messages.append(ai_msg)
+
+            tool_calls_req = getattr(ai_msg, "tool_calls", None) or []
+            if not tool_calls_req:
+                break
+
+            latest_obs = ""
+            for tc in tool_calls_req:
+                tc_name = tc.get("name", "")
+                tc_args = tc.get("args", {})
+                tc_id = tc.get("id", "") or tc.get("tool_call_id", "")
+                invoked_names.add(tc_name)
+
+                tool_obj = full_tool_map.get(tc_name)
+                if tool_obj is None:
+                    obs_str = f"Error: Tool '{tc_name}' not found."
+                else:
+                    try:
+                        res = await tool_obj.ainvoke(tc_args)
+                        obs_str = str(res)
+                    except Exception as e:
+                        obs_str = f"Error: {e}"
+
+                latest_obs = obs_str
+                messages.append(
+                    ToolMessage(content=obs_str, tool_call_id=tc_id, name=tc_name)
+                )
+
+            obs_summary = self._extract_observation_summary(latest_obs, max_chars=200)
+            hop_query = f"{query} | {obs_summary}" if obs_summary else query
+            re_shortlisted = self._shortlister.shortlist(hop_query, self._tools)
+
+            # Union re-shortlisted tools with already-invoked tools in this turn
+            merged: list[StructuredTool] = []
+            merged_names: set[str] = set()
+            for t in re_shortlisted:
+                if t.name not in merged_names:
+                    merged.append(t)
+                    merged_names.add(t.name)
+            for name in invoked_names:
+                if name not in merged_names and name in full_tool_map:
+                    merged.append(full_tool_map[name])
+                    merged_names.add(name)
+
+            current_tools = merged
+            for t in current_tools:
+                seen_shortlisted.setdefault(t.name, None)
+
+        return {"messages": messages}, list(seen_shortlisted.keys())
 
     def _messages_to_langchain(self, messages: List[Message]) -> list:
         """Convert Message objects to LangChain message objects."""
@@ -249,17 +398,12 @@ INITIAL DATA:
         logger.debug("run: starting agent run, query_preview=%.200s", query_preview)
 
         # Determine active tools (shortlisted or full set)
+        query = query_preview
+        use_dynamic = bool(self._shortlister and self._dynamic_shortlist)
         if self._shortlister:
-            if isinstance(input, str):
-                query = input
-            else:
-                query = next(
-                    (m.content for m in reversed(input) if m.role == "user"),
-                    "",
-                )
             active_tools = self._shortlister.shortlist(query, self._tools)
             logger.debug("run: shortlisted to %d tools: %s", len(active_tools), [t.name for t in active_tools])
-            agent = self._build_agent(active_tools)
+            agent = None if use_dynamic else self._build_agent(active_tools)
         else:
             active_tools = self._tools
             agent = self._agent
@@ -280,12 +424,14 @@ INITIAL DATA:
                 lc_messages.append(self._build_policy_guidance(additional_instructions=additional_instructions))
             lc_messages.extend(self._messages_to_langchain(input))
 
-        # Inject system message when using server-side handle system
+        # Inject system message when using server-side handle system or concise answer normalization
+        has_system = any(m.__class__.__name__ == "SystemMessage" for m in lc_messages)
         if self._initial_data_handle is not None:
-            has_system = any(m.__class__.__name__ == "SystemMessage" for m in lc_messages)
             if not has_system:
                 logger.debug("run: injecting handle-system system message")
                 lc_messages = [SystemMessage(content=self._build_system_message())] + lc_messages
+        elif self._normalize_answer_enabled and not has_system:
+            lc_messages = [SystemMessage(content=self._CONCISE_ANSWER_INSTRUCTION)] + lc_messages
 
         # Build invocation config
         config: RunnableConfig | None = None
@@ -294,8 +440,13 @@ INITIAL DATA:
             logger.debug("run: recursion_limit=%d (max_iterations=%d)", self._max_iterations * 2 + 1, self._max_iterations)
 
         # Run the agent
-        logger.debug("run: invoking LangGraph agent with %d input messages", len(lc_messages))
-        result = await agent.ainvoke({"messages": lc_messages}, config=config)
+        logger.debug("run: invoking agent (dynamic=%s) with %d input messages", use_dynamic, len(lc_messages))
+        if use_dynamic:
+            result, active_tool_names = await self._run_dynamic_react(
+                lc_messages, query, active_tools
+            )
+        else:
+            result = await agent.ainvoke({"messages": lc_messages}, config=config)
         logger.debug("run: agent invocation complete, result message count=%d", len(result.get("messages", [])))
         # Extract results
         response_messages = []
@@ -395,6 +546,9 @@ INITIAL DATA:
                         })
                 else:
                     logger.warning("run: [FALLBACK] tool '%s' not found in available tools", tool_name)
+
+        if self._normalize_answer_enabled and final_content:
+            final_content = self._normalize_answer(final_content)
 
         logger.debug("run: returning AgentResponse with %d tool calls", len(tool_calls))
         return AgentResponse(
