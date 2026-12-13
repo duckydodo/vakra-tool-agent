@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Offline retrieval benchmark comparing Baseline Dense vs. Hybrid RRF ToolShortlister.
+"""Offline retrieval benchmark & bm25_weight sweep for ToolShortlister.
 
-Extracts tool schemas directly from the local FastAPI domain routers
-(no Podman containers or LLM API calls required) and evaluates Recall@5,
-Recall@15, and MRR against ground-truth tool calls in
-capability_2_dashboard_apis and capability_3_multihop_reasoning.
+Evaluates Baseline (Dense Name+Desc), Single-Query Hybrid RRF, and Multi-Clause
+Hybrid RRF across all downloaded VAKRA domains (no Podman or LLM calls).
 """
 
 from __future__ import annotations
@@ -31,6 +29,7 @@ DEFAULT_CAPABILITIES = [
     "capability_2_dashboard_apis",
     "capability_3_multihop_reasoning",
 ]
+SWEEP_WEIGHTS = [0.3, 0.5, 0.7, 1.0]
 
 
 def load_domain_tools(domain: str) -> list[dict[str, Any]]:
@@ -125,233 +124,240 @@ def score_ranking(ranked_names: list[str], gt_tools: list[str]) -> tuple[float, 
     return r5, r15, rr
 
 
-def evaluate_domain(
+def evaluate_config(
     shortlister: ToolShortlister,
-    domain: str,
-    data_dir: Path,
-    capabilities: list[str],
+    domain_cache: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]],
 ) -> dict[str, Any]:
-    """Evaluate Baseline Dense vs. Hybrid RRF on a single domain."""
-    tools = load_domain_tools(domain)
-    records = load_ground_truth_queries(data_dir, domain, capabilities)
-    if not records:
-        return {
-            "domain": domain,
-            "num_tools": len(tools),
-            "num_queries": 0,
-            "baseline": None,
-            "hybrid": None,
-            "by_capability": {},
-        }
+    """Evaluate a ToolShortlister config across all cached domains."""
+    per_domain: list[dict[str, Any]] = []
+    tot_q = 0
+    sums = {"r5": 0.0, "r15": 0.0, "mrr": 0.0}
 
-    # Prepare Baseline Dense embeddings (raw "name: description")
-    baseline_texts = [f"{t['name']}: {t['description']}" for t in tools]
-    base_embs = shortlister.model.encode(baseline_texts, convert_to_numpy=True)
-    base_norms = np.linalg.norm(base_embs, axis=1, keepdims=True)
-    base_embs_normed = base_embs / np.where(base_norms == 0, 1, base_norms)
+    for domain, (tools, records) in domain_cache.items():
+        if not records:
+            continue
+        shortlister.encode_tools(tools)
+        r5s, r15s, mrrs = [], [], []
+        by_cap: dict[str, dict[str, list[float]]] = {}
 
-    pinned_names = [t["name"] for t in tools if t["name"].startswith("query_")]
-    candidate_indices = [
-        i for i, t in enumerate(tools) if not t["name"].startswith("query_")
-    ]
-    candidate_names = [tools[i]["name"] for i in candidate_indices]
+        for rec in records:
+            ranked = [t["name"] for t in shortlister.rank_all(rec["query"], tools)]
+            r5, r15, rr = score_ranking(ranked, rec["gt_tools"])
+            r5s.append(r5)
+            r15s.append(r15)
+            mrrs.append(rr)
 
-    # Prepare Hybrid RRF index
-    shortlister.encode_tools(tools)
+            bucket = by_cap.setdefault(rec["capability"], {"r5": [], "r15": [], "mrr": []})
+            bucket["r5"].append(r5)
+            bucket["r15"].append(r15)
+            bucket["mrr"].append(rr)
 
-    base_scores: dict[str, list[float]] = {"r5": [], "r15": [], "mrr": []}
-    hyb_scores: dict[str, list[float]] = {"r5": [], "r15": [], "mrr": []}
-    by_cap: dict[str, dict[str, dict[str, list[float]]]] = {}
+        q = len(records)
+        d_r5, d_r15, d_mrr = float(np.mean(r5s)), float(np.mean(r15s)), float(np.mean(mrrs))
+        tot_q += q
+        sums["r5"] += d_r5 * q
+        sums["r15"] += d_r15 * q
+        sums["mrr"] += d_mrr * q
 
-    for rec in records:
-        query = rec["query"]
-        gt_tools = rec["gt_tools"]
-
-        base_ranked = rank_baseline_dense(
-            shortlister.model,
-            base_embs_normed,
-            candidate_indices,
-            pinned_names,
-            candidate_names,
-            query,
-        )
-        b_r5, b_r15, b_rr = score_ranking(base_ranked, gt_tools)
-        base_scores["r5"].append(b_r5)
-        base_scores["r15"].append(b_r15)
-        base_scores["mrr"].append(b_rr)
-
-        hyb_ranked = [t["name"] for t in shortlister.rank_all(query, tools)]
-        h_r5, h_r15, h_rr = score_ranking(hyb_ranked, gt_tools)
-        hyb_scores["r5"].append(h_r5)
-        hyb_scores["r15"].append(h_r15)
-        hyb_scores["mrr"].append(h_rr)
-
-        cap_bucket = by_cap.setdefault(
-            rec["capability"],
+        per_domain.append(
             {
-                "baseline": {"r5": [], "r15": [], "mrr": []},
-                "hybrid": {"r5": [], "r15": [], "mrr": []},
-            },
+                "domain": domain,
+                "num_tools": len(tools),
+                "num_queries": q,
+                "r5": d_r5,
+                "r15": d_r15,
+                "mrr": d_mrr,
+                "by_capability": {
+                    cap: {
+                        "num_queries": len(v["r5"]),
+                        "r5": float(np.mean(v["r5"])),
+                        "r15": float(np.mean(v["r15"])),
+                        "mrr": float(np.mean(v["mrr"])),
+                    }
+                    for cap, v in by_cap.items()
+                },
+            }
         )
-        cap_bucket["baseline"]["r5"].append(b_r5)
-        cap_bucket["baseline"]["r15"].append(b_r15)
-        cap_bucket["baseline"]["mrr"].append(b_rr)
-        cap_bucket["hybrid"]["r5"].append(h_r5)
-        cap_bucket["hybrid"]["r15"].append(h_r15)
-        cap_bucket["hybrid"]["mrr"].append(h_rr)
-
-    def _agg(bucket: dict[str, list[float]]) -> dict[str, float]:
-        return {
-            "r5": float(np.mean(bucket["r5"])),
-            "r15": float(np.mean(bucket["r15"])),
-            "mrr": float(np.mean(bucket["mrr"])),
-        }
-
-    cap_summary = {
-        cap: {
-            "num_queries": len(vals["baseline"]["r5"]),
-            "baseline": _agg(vals["baseline"]),
-            "hybrid": _agg(vals["hybrid"]),
-        }
-        for cap, vals in by_cap.items()
-    }
 
     return {
-        "domain": domain,
-        "num_tools": len(tools),
-        "num_queries": len(records),
-        "baseline": _agg(base_scores),
-        "hybrid": _agg(hyb_scores),
-        "by_capability": cap_summary,
+        "per_domain": per_domain,
+        "overall": {
+            "num_queries": tot_q,
+            "r5": sums["r5"] / tot_q if tot_q else 0.0,
+            "r15": sums["r15"] / tot_q if tot_q else 0.0,
+            "mrr": sums["mrr"] / tot_q if tot_q else 0.0,
+        },
     }
 
 
-def print_comparison_table(results: list[dict[str, Any]]) -> None:
-    """Print a side-by-side Baseline Dense vs. Hybrid RRF metrics table."""
-    header = (
-        f"{'Domain':<10} | {'Tools':>5} | {'Q':>3} | "
-        f"{'Base R@5':>8} | {'Hyb R@5':>8} | "
-        f"{'Base R@15':>9} | {'Hyb R@15':>9} | "
-        f"{'Base MRR':>8} | {'Hyb MRR':>8}"
-    )
-    sep = "-" * len(header)
-    print(header)
-    print(sep)
-
+def evaluate_baseline(
+    model: Any,
+    domain_cache: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]]]],
+) -> dict[str, Any]:
+    """Evaluate Baseline (Dense Name+Desc) across all cached domains."""
+    per_domain: list[dict[str, Any]] = []
     tot_q = 0
-    sums = {k: 0.0 for k in ("b_r5", "h_r5", "b_r15", "h_r15", "b_mrr", "h_mrr")}
+    sums = {"r5": 0.0, "r15": 0.0, "mrr": 0.0}
 
-    for row in results:
-        if row["num_queries"] == 0:
-            print(
-                f"{row['domain']:<10} | {row['num_tools']:>5} | {0:>3} | "
-                f"{'N/A':>8} | {'N/A':>8} | {'N/A':>9} | {'N/A':>9} | {'N/A':>8} | {'N/A':>8}"
-            )
+    for domain, (tools, records) in domain_cache.items():
+        if not records:
             continue
+        texts = [f"{t['name']}: {t['description']}" for t in tools]
+        embs = model.encode(texts, convert_to_numpy=True)
+        norms = np.linalg.norm(embs, axis=1, keepdims=True)
+        embs_normed = embs / np.where(norms == 0, 1, norms)
 
-        q = row["num_queries"]
-        b, h = row["baseline"], row["hybrid"]
+        pinned = [t["name"] for t in tools if t["name"].startswith("query_")]
+        cand_idx = [i for i, t in enumerate(tools) if not t["name"].startswith("query_")]
+        cand_names = [tools[i]["name"] for i in cand_idx]
+
+        r5s, r15s, mrrs = [], [], []
+        by_cap: dict[str, dict[str, list[float]]] = {}
+
+        for rec in records:
+            ranked = rank_baseline_dense(
+                model, embs_normed, cand_idx, pinned, cand_names, rec["query"]
+            )
+            r5, r15, rr = score_ranking(ranked, rec["gt_tools"])
+            r5s.append(r5)
+            r15s.append(r15)
+            mrrs.append(rr)
+
+            bucket = by_cap.setdefault(rec["capability"], {"r5": [], "r15": [], "mrr": []})
+            bucket["r5"].append(r5)
+            bucket["r15"].append(r15)
+            bucket["mrr"].append(rr)
+
+        q = len(records)
+        d_r5, d_r15, d_mrr = float(np.mean(r5s)), float(np.mean(r15s)), float(np.mean(mrrs))
         tot_q += q
-        sums["b_r5"] += b["r5"] * q
-        sums["h_r5"] += h["r5"] * q
-        sums["b_r15"] += b["r15"] * q
-        sums["h_r15"] += h["r15"] * q
-        sums["b_mrr"] += b["mrr"] * q
-        sums["h_mrr"] += h["mrr"] * q
+        sums["r5"] += d_r5 * q
+        sums["r15"] += d_r15 * q
+        sums["mrr"] += d_mrr * q
 
-        print(
-            f"{row['domain']:<10} | {row['num_tools']:>5} | {q:>3} | "
-            f"{b['r5']:>8.4f} | {h['r5']:>8.4f} | "
-            f"{b['r15']:>9.4f} | {h['r15']:>9.4f} | "
-            f"{b['mrr']:>8.4f} | {h['mrr']:>8.4f}"
+        per_domain.append(
+            {
+                "domain": domain,
+                "num_tools": len(tools),
+                "num_queries": q,
+                "r5": d_r5,
+                "r15": d_r15,
+                "mrr": d_mrr,
+                "by_capability": {
+                    cap: {
+                        "num_queries": len(v["r5"]),
+                        "r5": float(np.mean(v["r5"])),
+                        "r15": float(np.mean(v["r15"])),
+                        "mrr": float(np.mean(v["mrr"])),
+                    }
+                    for cap, v in by_cap.items()
+                },
+            }
         )
 
-    print(sep)
-    if tot_q > 0:
-        b_r5, h_r5 = sums["b_r5"] / tot_q, sums["h_r5"] / tot_q
-        b_r15, h_r15 = sums["b_r15"] / tot_q, sums["h_r15"] / tot_q
-        b_mrr, h_mrr = sums["b_mrr"] / tot_q, sums["h_mrr"] / tot_q
-        print(
-            f"{'OVERALL':<10} | {'-':>5} | {tot_q:>3} | "
-            f"{b_r5:>8.4f} | {h_r5:>8.4f} | "
-            f"{b_r15:>9.4f} | {h_r15:>9.4f} | "
-            f"{b_mrr:>8.4f} | {h_mrr:>8.4f}"
-        )
-        print(
-            f"{'DELTA':<10} | {'-':>5} | {tot_q:>3} | "
-            f"{'':>8} | {h_r5 - b_r5:>+8.4f} | "
-            f"{'':>9} | {h_r15 - b_r15:>+9.4f} | "
-            f"{'':>8} | {h_mrr - b_mrr:>+8.4f}"
-        )
+    return {
+        "per_domain": per_domain,
+        "overall": {
+            "num_queries": tot_q,
+            "r5": sums["r5"] / tot_q if tot_q else 0.0,
+            "r15": sums["r15"] / tot_q if tot_q else 0.0,
+            "mrr": sums["mrr"] / tot_q if tot_q else 0.0,
+        },
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Offline Recall@K and MRR benchmark for ToolShortlister."
+        description="Offline Recall@K and MRR benchmark & bm25_weight sweep."
     )
-    parser.add_argument(
-        "--domains",
-        nargs="+",
-        default=DEFAULT_DOMAINS,
-        help="Domains to evaluate (default: hockey address airline cars disney)",
-    )
-    parser.add_argument(
-        "--capabilities",
-        nargs="+",
-        default=DEFAULT_CAPABILITIES,
-        help="Capabilities to include",
-    )
-    parser.add_argument(
-        "--data-dir",
-        type=Path,
-        default=REPO_ROOT / "data",
-        help="Path to data directory (default: data/)",
-    )
-    parser.add_argument(
-        "--model-name",
-        default="all-MiniLM-L6-v2",
-        help="SentenceTransformer model name (default: all-MiniLM-L6-v2)",
-    )
-    parser.add_argument(
-        "--rrf-k",
-        type=int,
-        default=60,
-        help="RRF smoothing constant (default: 60)",
-    )
-    parser.add_argument(
-        "--bm25-weight",
-        type=float,
-        default=1.0,
-        help="BM25 RRF weight (default: 1.0)",
-    )
+    parser.add_argument("--domains", nargs="+", default=DEFAULT_DOMAINS)
+    parser.add_argument("--capabilities", nargs="+", default=DEFAULT_CAPABILITIES)
+    parser.add_argument("--data-dir", type=Path, default=REPO_ROOT / "data")
+    parser.add_argument("--model-name", default="all-MiniLM-L6-v2")
+    parser.add_argument("--rrf-k", type=int, default=60)
     args = parser.parse_args()
 
-    shortlister = ToolShortlister(
-        top_k=15,
-        model_name=args.model_name,
-        rrf_k=args.rrf_k,
-        bm25_weight=args.bm25_weight,
-    )
-    results = [
-        evaluate_domain(shortlister, domain, args.data_dir, args.capabilities)
-        for domain in args.domains
-    ]
+    domain_cache = {
+        d: (load_domain_tools(d), load_ground_truth_queries(args.data_dir, d, args.capabilities))
+        for d in args.domains
+    }
 
+    base_sl = ToolShortlister(top_k=15, model_name=args.model_name, rrf_k=args.rrf_k)
+    baseline_res = evaluate_baseline(base_sl.model, domain_cache)
+
+    print(f"\n=== bm25_weight Sweep (Multi-Clause Hybrid RRF, rrf_k={args.rrf_k}) ===")
+    print(f"{'bm25_weight':>11} | {'Queries':>7} | {'Recall@5':>8} | {'Recall@15':>9} | {'MRR':>8}")
+    print("-" * 55)
+
+    sweep_results: dict[float, dict[str, Any]] = {}
+    for w in SWEEP_WEIGHTS:
+        base_sl.bm25_weight = w
+        base_sl.multi_clause = True
+        res = evaluate_config(base_sl, domain_cache)
+        sweep_results[w] = res
+        ov = res["overall"]
+        print(
+            f"{w:>11.2f} | {ov['num_queries']:>7} | "
+            f"{ov['r5']:>8.4f} | {ov['r15']:>9.4f} | {ov['mrr']:>8.4f}"
+        )
+
+    best_w = max(
+        SWEEP_WEIGHTS,
+        key=lambda w: (
+            sweep_results[w]["overall"]["r15"],
+            sweep_results[w]["overall"]["r5"],
+            sweep_results[w]["overall"]["mrr"],
+        ),
+    )
+    print(f"\nOptimal bm25_weight = {best_w}")
+
+    base_sl.bm25_weight = best_w
+    base_sl.multi_clause = False
+    single_hyb_res = evaluate_config(base_sl, domain_cache)
+    multi_hyb_res = sweep_results[best_w]
+
+    print(f"\n=== Baseline vs. Hybrid RRF vs. Multi-Clause Hybrid RRF (bm25_weight={best_w}) ===")
+    header = (
+        f"{'Domain':<8} | {'Tools':>5} | {'Q':>3} | "
+        f"{'Base R@5':>8} | {'Hyb R@5':>8} | {'MC R@5':>8} | "
+        f"{'Base R@15':>9} | {'Hyb R@15':>8} | {'MC R@15':>8} | "
+        f"{'Base MRR':>8} | {'Hyb MRR':>8} | {'MC MRR':>8}"
+    )
+    print(header)
+    print("-" * len(header))
+
+    for b_row, h_row, m_row in zip(
+        baseline_res["per_domain"], single_hyb_res["per_domain"], multi_hyb_res["per_domain"]
+    ):
+        print(
+            f"{b_row['domain']:<8} | {b_row['num_tools']:>5} | {b_row['num_queries']:>3} | "
+            f"{b_row['r5']:>8.4f} | {h_row['r5']:>8.4f} | {m_row['r5']:>8.4f} | "
+            f"{b_row['r15']:>9.4f} | {h_row['r15']:>8.4f} | {m_row['r15']:>8.4f} | "
+            f"{b_row['mrr']:>8.4f} | {h_row['mrr']:>8.4f} | {m_row['mrr']:>8.4f}"
+        )
+
+    print("-" * len(header))
+    b_ov, h_ov, m_ov = baseline_res["overall"], single_hyb_res["overall"], multi_hyb_res["overall"]
     print(
-        f"\nToolShortlister Side-by-Side Benchmark "
-        f"(model={args.model_name}, rrf_k={args.rrf_k}, bm25_weight={args.bm25_weight})\n"
+        f"{'OVERALL':<8} | {'-':>5} | {b_ov['num_queries']:>3} | "
+        f"{b_ov['r5']:>8.4f} | {h_ov['r5']:>8.4f} | {m_ov['r5']:>8.4f} | "
+        f"{b_ov['r15']:>9.4f} | {h_ov['r15']:>8.4f} | {m_ov['r15']:>8.4f} | "
+        f"{b_ov['mrr']:>8.4f} | {h_ov['mrr']:>8.4f} | {m_ov['mrr']:>8.4f}"
     )
-    print_comparison_table(results)
 
-    print("\nBreakdown by Capability:")
-    for row in results:
-        for cap, m in row["by_capability"].items():
-            b, h = m["baseline"], m["hybrid"]
+    print("\nBreakdown by Capability (Baseline -> Hybrid -> Multi-Clause Hybrid):")
+    for b_row, h_row, m_row in zip(
+        baseline_res["per_domain"], single_hyb_res["per_domain"], multi_hyb_res["per_domain"]
+    ):
+        for cap in b_row["by_capability"]:
+            bc = b_row["by_capability"][cap]
+            hc = h_row["by_capability"][cap]
+            mc = m_row["by_capability"][cap]
             print(
-                f"  {row['domain']} / {cap} (n={m['num_queries']}): "
-                f"R@5 {b['r5']:.4f} -> {h['r5']:.4f} ({h['r5']-b['r5']:+.4f}) | "
-                f"R@15 {b['r15']:.4f} -> {h['r15']:.4f} ({h['r15']-b['r15']:+.4f}) | "
-                f"MRR {b['mrr']:.4f} -> {h['mrr']:.4f} ({h['mrr']-b['mrr']:+.4f})"
+                f"  {b_row['domain']} / {cap} (n={bc['num_queries']}): "
+                f"R@5 {bc['r5']:.4f} -> {hc['r5']:.4f} -> {mc['r5']:.4f} | "
+                f"R@15 {bc['r15']:.4f} -> {hc['r15']:.4f} -> {mc['r15']:.4f} | "
+                f"MRR {bc['mrr']:.4f} -> {hc['mrr']:.4f} -> {mc['mrr']:.4f}"
             )
 
 

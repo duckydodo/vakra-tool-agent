@@ -8,6 +8,7 @@ from sentence_transformers import SentenceTransformer
 _CAMEL_RE_1 = re.compile(r"([a-z0-9])([A-Z])")
 _CAMEL_RE_2 = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+_CLAUSE_SPLIT_RE = re.compile(r"(?:,\s+|\s+(?:and|then|whose|which)\s+)", re.IGNORECASE)
 
 
 def _split_identifier(identifier: str) -> str:
@@ -24,6 +25,19 @@ def _tokenize(text: str) -> list[str]:
     """Tokenize text with identifier splitting and lowercasing for BM25."""
     expanded = _split_identifier(text).lower()
     return _TOKEN_RE.findall(expanded)
+
+
+def _decompose_query(query: str, min_words: int = 10) -> list[str]:
+    """Split long compound queries into ``[full_query, clause_1, ...]`` for multi-hop recall."""
+    words = query.split()
+    if len(words) <= min_words:
+        return [query]
+
+    raw_clauses = _CLAUSE_SPLIT_RE.split(query)
+    clauses = [c.strip() for c in raw_clauses if len(c.strip().split()) >= 3]
+    if len(clauses) < 2:
+        return [query]
+    return [query] + clauses
 
 
 class _BM25Index:
@@ -89,7 +103,7 @@ class _BM25Index:
 
 
 class ToolShortlister:
-    """Retrieve the most relevant tools via schema-enriched hybrid BM25 + dense RRF.
+    """Retrieve the most relevant tools via schema-enriched multi-clause hybrid BM25 + dense RRF.
 
     Parameters
     ----------
@@ -102,7 +116,10 @@ class ToolShortlister:
         Reciprocal Rank Fusion smoothing constant (default: 60).
     bm25_weight : float
         Weight applied to the BM25 RRF term relative to the dense RRF term
-        (default: 1.0).  Set to ``0.0`` for pure dense ranking.
+        (default: 0.3).  Set to ``0.0`` for pure dense ranking.
+    multi_clause : bool
+        If True (default), long compound queries (>10 words) are decomposed on
+        clause boundaries and fused via RRF to improve multi-hop tool recall.
     """
 
     def __init__(
@@ -110,12 +127,14 @@ class ToolShortlister:
         top_k: int = 128,
         model_name: str = "all-MiniLM-L6-v2",
         rrf_k: int = 60,
-        bm25_weight: float = 1.0,
+        bm25_weight: float = 0.3,
+        multi_clause: bool = True,
     ):
         self.top_k = top_k
         self.model = SentenceTransformer(model_name)
         self.rrf_k = rrf_k
         self.bm25_weight = bm25_weight
+        self.multi_clause = multi_clause
         # Populated by encode_tools()
         self._tool_embeddings: np.ndarray | None = None
         self._bm25_index: _BM25Index | None = None
@@ -144,7 +163,6 @@ class ToolShortlister:
                         params.append((str(pname), str(pdesc or "")))
             return params
 
-        # LangChain StructuredTool or similar object
         args_schema = getattr(tool, "args_schema", None)
         if isinstance(args_schema, dict):
             props = args_schema.get("properties", {})
@@ -172,7 +190,6 @@ class ToolShortlister:
                     params.append((str(pname), str(pdesc or "")))
                 return params
 
-        # Fallback: StructuredTool.args property
         tool_args = getattr(tool, "args", None)
         if isinstance(tool_args, dict):
             for pname, pinfo in tool_args.items():
@@ -183,14 +200,7 @@ class ToolShortlister:
 
     @classmethod
     def _tool_text(cls, tool: Any) -> str:
-        """Build schema-enriched text representation for embedding and BM25.
-
-        Accepts either:
-        - A ``dict`` with ``name``, ``description``, and optional ``inputSchema``
-          / ``args_schema`` / ``parameters`` keys.
-        - A LangChain ``StructuredTool`` (or any object with ``.name``,
-          ``.description``, and optional ``.args_schema`` / ``.args``).
-        """
+        """Build schema-enriched text representation for embedding and BM25."""
         if isinstance(tool, dict):
             name = tool.get("name", "") or ""
             description = tool.get("description", "") or ""
@@ -199,7 +209,11 @@ class ToolShortlister:
             description = getattr(tool, "description", "") or ""
 
         readable_name = _split_identifier(name)
-        header = f"{readable_name} ({name}): {description}" if readable_name != name else f"{name}: {description}"
+        header = (
+            f"{readable_name} ({name}): {description}"
+            if readable_name != name
+            else f"{name}: {description}"
+        )
 
         params = cls._extract_param_info(tool)
         if not params:
@@ -222,16 +236,7 @@ class ToolShortlister:
         return getattr(tool, "name", "")
 
     def encode_tools(self, tools: list) -> None:
-        """Pre-compute dense embeddings and BM25 index for a tool catalog.
-
-        Call this **once per domain** before any :py:meth:`shortlist` calls.
-
-        Parameters
-        ----------
-        tools : list
-            Either ``List[dict]`` (with *name* / *description* keys) or
-            ``List[StructuredTool]``.
-        """
+        """Pre-compute dense embeddings and BM25 index for a tool catalog."""
         self._tools = list(tools)
         texts = [self._tool_text(t) for t in self._tools]
         self._tool_embeddings = self.model.encode(texts, convert_to_numpy=True)
@@ -256,33 +261,42 @@ class ToolShortlister:
 
         if use_cached:
             tool_embs = self._tool_embeddings[candidate_indices]
-            bm25_all = self._bm25_index.score(query)
-            bm25_scores = bm25_all[candidate_indices]
+            bm25_index = self._bm25_index
         else:
             texts = [self._tool_text(t) for t in candidates]
             tool_embs = self.model.encode(texts, convert_to_numpy=True)
-            bm25_scores = _BM25Index([_tokenize(text) for text in texts]).score(query)
+            bm25_index = _BM25Index([_tokenize(text) for text in texts])
 
-        query_emb = self.model.encode([query], convert_to_numpy=True)
+        sub_queries = _decompose_query(query) if self.multi_clause else [query]
+        query_embs = self.model.encode(sub_queries, convert_to_numpy=True)
+
         tool_norms = np.linalg.norm(tool_embs, axis=1, keepdims=True)
-        query_norm = np.linalg.norm(query_emb, axis=1, keepdims=True)
+        query_norms = np.linalg.norm(query_embs, axis=1, keepdims=True)
         tool_embs_normed = tool_embs / np.where(tool_norms == 0, 1, tool_norms)
-        query_emb_normed = query_emb / np.where(query_norm == 0, 1, query_norm)
+        query_embs_normed = query_embs / np.where(query_norms == 0, 1, query_norms)
 
-        dense_scores = (tool_embs_normed @ query_emb_normed.T).reshape(-1)
+        # Shape: (num_cands, num_sub_queries)
+        dense_sim_matrix = tool_embs_normed @ query_embs_normed.T
 
-        # Convert scores to 1-indexed ranks (rank 1 = highest score).
-        dense_order = np.argsort(dense_scores)[::-1]
-        dense_ranks = np.empty(num_cands, dtype=np.float32)
-        dense_ranks[dense_order] = np.arange(1, num_cands + 1, dtype=np.float32)
+        num_clauses = len(sub_queries) - 1
+        rrf_scores = np.zeros(num_cands, dtype=np.float32)
 
-        rrf_scores = 1.0 / (self.rrf_k + dense_ranks)
+        for q_idx, sub_q in enumerate(sub_queries):
+            q_weight = 1.0 if q_idx == 0 else (1.0 / max(1, num_clauses))
 
-        if self.bm25_weight != 0.0:
-            bm25_order = np.argsort(bm25_scores)[::-1]
-            bm25_ranks = np.empty(num_cands, dtype=np.float32)
-            bm25_ranks[bm25_order] = np.arange(1, num_cands + 1, dtype=np.float32)
-            rrf_scores = rrf_scores + self.bm25_weight * (1.0 / (self.rrf_k + bm25_ranks))
+            dense_scores = dense_sim_matrix[:, q_idx]
+            dense_order = np.argsort(dense_scores)[::-1]
+            dense_ranks = np.empty(num_cands, dtype=np.float32)
+            dense_ranks[dense_order] = np.arange(1, num_cands + 1, dtype=np.float32)
+            rrf_scores += q_weight * (1.0 / (self.rrf_k + dense_ranks))
+
+            if self.bm25_weight != 0.0:
+                bm25_all = bm25_index.score(sub_q)
+                bm25_scores = bm25_all[candidate_indices] if use_cached else bm25_all
+                bm25_order = np.argsort(bm25_scores)[::-1]
+                bm25_ranks = np.empty(num_cands, dtype=np.float32)
+                bm25_ranks[bm25_order] = np.arange(1, num_cands + 1, dtype=np.float32)
+                rrf_scores += q_weight * self.bm25_weight * (1.0 / (self.rrf_k + bm25_ranks))
 
         return [int(i) for i in np.argsort(rrf_scores)[::-1]]
 
@@ -297,7 +311,6 @@ class ToolShortlister:
             return pinned
 
         if self._tools is not None and len(self._tools) != len(tools):
-            # Catalog mismatch: bypass cached index cleanly.
             saved = (self._tools, self._tool_embeddings, self._bm25_index)
             self._tools = None
             try:
@@ -310,16 +323,7 @@ class ToolShortlister:
         return pinned + [candidates[i] for i in order]
 
     def shortlist(self, query: str, tools: list) -> list:
-        """Return the *top_k* tools most relevant to *query*.
-
-        Tools whose names start with ``query_`` are always included regardless
-        of their similarity score.  The remaining slots (up to *top_k*) are
-        filled by the most relevant non-``query_*`` tools using hybrid BM25 +
-        dense Reciprocal Rank Fusion.
-
-        If ``len(tools) <= top_k`` the original list is returned unchanged
-        (no embedding computation).
-        """
+        """Return the *top_k* tools most relevant to *query*."""
         if len(tools) <= self.top_k:
             return tools
 
