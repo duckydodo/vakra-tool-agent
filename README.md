@@ -22,7 +22,53 @@
 
 **VAKRA** (e**V**aluating **A**PI and **K**nowledge **R**etrieval **A**gents using multi-hop, multi-source dialogues) is a tool-grounded, executable benchmark for measuring how well AI agents complete multi-step enterprise workflows. Agents work with over 8,000 locally hosted APIs backed by real databases across 62 domains and with domain-aligned document collections. Tasks require agents to disambiguate entities, select tools across different interfaces, reconcile schemas and parameters, pass intermediate outputs to later calls, ground answers in evidence from multiple sources, and follow natural-language tool-use policies. Full execution traces help pinpoint where that reasoning succeeds or fails.
 
-**Quick links:** [Requirements](#requirements) · [Quick Start](#quick-start) · [Exploring Available Tools](#exploring-available-tools) · [Running Your Agent](#running-your-own-agent) · [Register for SemEval](https://forms.gle/2MLpxaU1kcD1SbCm7)
+**Quick links:** [Engineering Overview](#engineering-overview-hybrid-retrieval--dynamic-multi-hop-agent) · [Requirements](#requirements) · [Quick Start](#quick-start) · [Exploring Available Tools](#exploring-available-tools) · [Running Your Agent](#running-your-own-agent) · [Register for SemEval](https://forms.gle/2MLpxaU1kcD1SbCm7)
+
+## Engineering Overview: Hybrid Retrieval & Dynamic Multi-Hop Agent
+
+This fork extends the VAKRA baseline agent (`agents/agent_interface.py` and `agents/components/tool_shortlister.py`) with lightweight, container-free tooling and a two-stage retrieval/execution pipeline designed for large multi-domain tool catalogs:
+
+### 1. Architecture & Tooling
+- **Schema-Enriched Multi-Clause Hybrid Retrieval (`agents/components/tool_shortlister.py`):**
+  - `_split_identifier` normalizes `snake_case` and `camelCase` tool and parameter names, enriching tool text with parameter names and descriptions extracted from OpenAPI `inputSchema` / LangChain `args_schema`.
+  - A self-contained vectorized Okapi BM25 scorer (`_BM25Index`, `numpy`-only) is fused with `all-MiniLM-L6-v2` cosine similarity via Reciprocal Rank Fusion (`rrf_k=60`, tuned default `bm25_weight=0.3`), while keeping `query_*` tools pinned.
+  - Compound queries (`> 10` words) are decomposed on clause boundaries (`, `, ` and `, ` then `, ` whose `, ` which `) via `_decompose_query` and fused across `[full_query] + clauses` to preserve secondary-hop tool recall.
+- **Dynamic Multi-Hop Re-Shortlisting & Answer Normalization (`agents/agent_interface.py`):**
+  - `LangGraphReActAgent` (`dynamic_shortlist=True`) runs a step-by-step ReAct loop (`_run_dynamic_react`): after each `ToolMessage`, `_extract_observation_summary` appends key observation fields (`<= 200` chars) to the original query, re-shortlists the catalog, and unions newly surfaced tools with already-invoked tools before the next LLM step.
+  - `normalize_answer=True` injects a concise direct-answer system instruction and strips common filler preambles / trailing periods (`_normalize_answer`) while preserving valid JSON lists and objects.
+- **Container-Free Local & Colab Runners:**
+  - `scripts/fetch_domain.py`: Single-domain selective download from `ibm-research/VAKRA`.
+  - `scripts/eval_shortlister.py`: Offline multi-domain `Recall@5`, `Recall@15`, and `MRR` benchmark + `bm25_weight` sweep.
+  - `scripts/run_local_smoke.py`: Container-free smoke test using an in-process FastAPI REST server + MCP stdio transport.
+  - `notebooks/vakra_gpu_eval.ipynb`: Google Colab T4 (`15 GB VRAM`) 3-way ablation runner using 4-bit (`nf4`, `fp16`) `Qwen/Qwen2.5-7B-Instruct` and direct OpenAPI `StructuredTool` binding.
+
+### 2. Offline Tool Retrieval Benchmark (266 Queries, 5 Domains)
+
+Measured via `scripts/eval_shortlister.py` (`model=all-MiniLM-L6-v2`, `rrf_k=60`, `bm25_weight=0.3`) across `capability_2_dashboard_apis` and `capability_3_multihop_reasoning`:
+
+| Domain | Tools | Queries | Base R@5 | Hyb R@5 | MC-Hyb R@5 | Base R@15 | Hyb R@15 | MC-Hyb R@15 | Base MRR | Hyb MRR | MC-Hyb MRR |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `hockey` | 206 | 96 | 0.6771 | **0.7552** | 0.7344 | 0.8490 | 0.8594 | **0.8698** | 0.5673 | **0.6220** | 0.6157 |
+| `address` | 139 | 43 | 0.8837 | **0.9070** | **0.9070** | 0.9535 | **0.9767** | **0.9767** | **0.7607** | 0.7360 | 0.7447 |
+| `airline` | 85 | 18 | 0.7778 | 0.7778 | 0.7778 | 0.9444 | 0.9444 | 0.9444 | 0.5604 | **0.6916** | 0.6905 |
+| `cars` | 75 | 47 | 0.8404 | **0.8511** | **0.8511** | 0.9681 | **0.9894** | **0.9894** | 0.6882 | 0.6691 | **0.7064** |
+| `disney` | 104 | 62 | 0.6129 | **0.6344** | **0.6344** | 0.7688 | 0.7930 | **0.8091** | 0.5224 | **0.6139** | 0.5982 |
+| **OVERALL** | **-** | **266** | **0.7312** | **0.7701** | **0.7625** | **0.8747** | **0.8916** | **0.8991** | **0.6090** | **0.6515** | **0.6536** |
+
+### 3. Qwen2.5-7B-Instruct T4 GPU 3-Way Ablation (120 Runs)
+
+End-to-end execution across 5 domains (`hockey`, `address`, `airline`, `cars`, `disney`; 5 samples per domain-capability slice, `top_k=15`, 4-bit NF4 `Qwen/Qwen2.5-7B-Instruct` on Colab T4, stored in `results/ablation_summary_clean.csv` and `results/ablation_results.csv`):
+
+| Configuration | Capability | Samples (`n`) | Runtime Errors | Avg Latency (s) | Latency vs. Baseline |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `A_Baseline_Dense_Static` | `capability_2_dashboard_apis` | 25 | 2 | 32.49 | - |
+| `B_Hybrid_MultiClause_RRF` | `capability_2_dashboard_apis` | 25 | 1 | 20.91 | -35.6% |
+| **`C_Dynamic_MultiHop_Norm`** | `capability_2_dashboard_apis` | 25 | **0** | **12.72** | **-60.8%** |
+| `A_Baseline_Dense_Static` | `capability_3_multihop_reasoning` | 15 | 2 | 55.48 | - |
+| `B_Hybrid_MultiClause_RRF` | `capability_3_multihop_reasoning` | 15 | 1 | 52.39 | -5.6% |
+| **`C_Dynamic_MultiHop_Norm`** | `capability_3_multihop_reasoning` | 15 | **0** | **22.13** | **-60.1%** |
+
+> **Note:** In this initial 120-run export, `results/ablation_results.csv` recorded empty `answer` and `pred_tools` columns due to mismatched `AgentResponse` attribute names in the earlier notebook extractor (`resp.output`/`resp.sequence` instead of `resp.content`/`resp.tool_calls`). `notebooks/vakra_gpu_eval.ipynb` has since been updated with the verified `AgentResponse` extractors, direct OpenAPI `StructuredTool` binding, and per-domain CSV checkpointing.
 
 ## Latest Updates
 

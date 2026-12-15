@@ -1,0 +1,7 @@
+config,capability,n,errors,avg_latency_s,avg_answer_len,non_empty_answers
+A_Baseline_Dense_Static,capability_2_dashboard_apis,25,2,32.49,0.0,0
+A_Baseline_Dense_Static,capability_3_multihop_reasoning,15,2,55.48,0.0,0
+B_Hybrid_MultiClause_RRF,capability_2_dashboard_apis,25,1,20.91,0.0,0
+B_Hybrid_MultiClause_RRF,capability_3_multihop_reasoning,15,1,52.39,0.0,0
+C_Dynamic_MultiHop_Norm,capability_2_dashboard_apis,25,0,12.72,0.0,0
+C_Dynamic_MultiHop_Norm,capability_3_multihop_reasoning,15,0,22.13,0.0,0
